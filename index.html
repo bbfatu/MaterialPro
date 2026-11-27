@@ -215,30 +215,24 @@ function dedupeTabs(){
   return [];
 }
 (function(){ let seen=new Set(); let out=[]; tabs.forEach(t=>{ let k=(t.label||'').trim().toLowerCase(); if(!seen.has(k)){ seen.add(k); out.push(t); } else { if(!deletedTabIds.includes(t.id)) deletedTabIds.push(t.id); } }); tabs=out; localStorage.setItem('deletedTabIds', JSON.stringify(deletedTabIds)); })();
+
+
+
 function normalizeFieldOrder(){
   dedupeLabels();
-  Object.keys(fieldLabels).forEach(type=>{
-    let labels = fieldLabels[type]; let vals = Object.values(labels).map(v=>String(v).toLowerCase());
-    let hasRef = vals.includes('ref'); let hasFirst = vals.some(v=>v.includes('firstname')); let hasLast = vals.some(v=>v.includes('lastname'));
-    if(hasRef && hasFirst && hasLast){
-      let desired = ['Ref','FirstName','LastName','Date','Amount','paymentStatus'];
-      let newLabels = {};
-      desired.forEach(w=>{ let k = Object.keys(labels).find(kk=> String(labels[kk]).toLowerCase()===w.toLowerCase()); if(k) newLabels[k]=labels[k]; });
-      Object.keys(labels).forEach(k=>{ if(!(k in newLabels)) newLabels[k]=labels[k]; });
-      fieldLabels[type]=newLabels;
-      if(!fieldTypes[type]) fieldTypes[type]={};
-      Object.keys(newLabels).forEach(k=>{ let lab = String(newLabels[k]).toLowerCase(); if(lab==='date') fieldTypes[type][k]='date'; else if(lab==='amount') fieldTypes[type][k]='number'; else if(lab.includes('firstname')||lab.includes('lastname')||lab==='ref'||lab.includes('paymentstatus')) fieldTypes[type][k]='text'; });
-    }
-  });
-  localStorage.setItem('myFieldLabels', JSON.stringify(fieldLabels)); localStorage.setItem('myFieldTypes', JSON.stringify(fieldTypes));
+  localStorage.setItem('myFieldLabels', JSON.stringify(fieldLabels));
+  localStorage.setItem('myFieldTypes', JSON.stringify(fieldTypes));
 }
-normalizeFieldOrder();
+
+
 function isMoneyLabel(label){ let l=(label||'').toLowerCase(); return l.includes('amount')||l.includes('total')||l.includes('price')||l.includes('pay')||l.includes('paid')||l.includes('cost')||l.includes('buy')||l.includes('sell')||l.includes('profit'); }
 function settingsDocId(){ return "settings_"+companyId; }
+
 async function syncTabsToCloud(){
   if(!companyId) return;
-  try{ normalizeFieldOrder(); dedupeTabs(); await setDoc(doc(db,"items", settingsDocId()), {type:"__settings__", companyId, tabs, fieldLabels, fieldTypes, deletedTabIds, updatedAt:new Date()}, {merge:true}); }catch(e){ alert("Sync failed: "+e.message); throw e; }
+  try{ dedupeTabs(); await setDoc(doc(db,"items", settingsDocId()), {type:"__settings__", companyId, tabs, fieldLabels, fieldTypes, deletedTabIds, updatedAt:new Date()}, {merge:true}); }catch(e){ alert("Sync failed: "+e.message); throw e; }
 }
+
 async function loadTabsFromCloud(){
   if(!companyId) return false;
   try{
@@ -260,10 +254,10 @@ async function loadTabsFromCloud(){
       fieldTypes = {...fieldTypes, ...(data.fieldTypes||{})};
       Object.keys(data.fieldTypes||{}).forEach(type=>{ fieldTypes[type]= {...data.fieldTypes[type]}; });
     }
-    normalizeFieldOrder();
+    
     localStorage.setItem('myTabs', JSON.stringify(tabs)); localStorage.setItem('myFieldLabels', JSON.stringify(fieldLabels));
 localStorage.setItem('myFieldTypes', JSON.stringify(fieldTypes)); localStorage.setItem('deletedTabIds', JSON.stringify(deletedTabIds));
-    await syncTabsToCloud();
+    
     renderTabs(); renderAllCustom(); updActiveDashboard();
     return true;
   }catch(e){ console.log("load tabs failed", e); throw e; }

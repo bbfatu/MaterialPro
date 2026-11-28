@@ -185,6 +185,8 @@ let showProfit = localStorage.getItem('showProfit')!=='no';
 let tabs = JSON.parse(localStorage.getItem('myTabs')||'null') || [{id:'mat', label:'Materials', type:'material'},{id:'matt', label:'Mattresses', type:'mattress'},{id:'work', label:'Workers', type:'worker'},{id:'exp', label:'Expenses', type:'expense'},];
 let deletedTabIds = JSON.parse(localStorage.getItem('deletedTabIds')||'[]');
 let activeTab='mat'; let fieldLabels = JSON.parse(localStorage.getItem('myFieldLabels')||'null') || { material:{date:'Date', item:'Item', qty:'Qty'}, mattress:{date:'Date', mattressType:'Type', qty:'Qty', customer:'Customer', brand:'Brand'}, worker:{date:'Date', name:'Name', carried:'Carried', trips:'Trips', paid:'Paid'}, expense:{date:'Date', item:'Item', amt:'Amount'} };
+
+let fieldOrder = JSON.parse(localStorage.getItem('myFieldOrder')) || {};
 if(!fieldLabels['petrol']){ fieldLabels['petrol']={date:'Date', item:'Item', amt:'Amount'}; }
 let fieldTypes = JSON.parse(localStorage.getItem('myFieldTypes')||'null') || {};
 let pageState = {}; let showAllState = {}; const PAGE_SIZE = 20;
@@ -251,11 +253,13 @@ async function loadTabsFromCloud(){
       Object.keys(data.fieldLabels).forEach(type=>{ newLabels[type]= {...data.fieldLabels[type]}; });
       Object.keys(fieldLabels).forEach(type=>{ if(!newLabels[type]) newLabels[type]=fieldLabels[type]; });
       fieldLabels = newLabels;
+      if(data.fieldOrder) fieldOrder = data.fieldOrder;
       fieldTypes = {...fieldTypes, ...(data.fieldTypes||{})};
       Object.keys(data.fieldTypes||{}).forEach(type=>{ fieldTypes[type]= {...data.fieldTypes[type]}; });
     }
     
     localStorage.setItem('myTabs', JSON.stringify(tabs)); localStorage.setItem('myFieldLabels', JSON.stringify(fieldLabels));
+localStorage.setItem('myFieldOrder', JSON.stringify(fieldOrder));
 localStorage.setItem('myFieldTypes', JSON.stringify(fieldTypes)); localStorage.setItem('deletedTabIds', JSON.stringify(deletedTabIds));
     
     renderTabs(); renderAllCustom(); updActiveDashboard();
@@ -266,6 +270,7 @@ window.manualSync = async ()=>{
   if(!companyId){ alert("Login first"); return; }
   let badge=document.getElementById('syncBadge'); if(badge) badge.innerText="● Syncing... please wait";
   try{
+    await syncTabsToCloud(); // FIX: push my new order FIRST
     let ok = await loadTabsFromCloud();
     if(badge) badge.innerText = "● Lists synced via items";
     alert("Synced! Now you have "+tabs.length+" lists:\n\n"+tabs.map(t=>"- "+t.label).join("\n"));
@@ -274,15 +279,30 @@ window.manualSync = async ()=>{
     alert("Sync failed: "+e.message+"\n\nCheck internet, then try again. Your data is still safe on this device.");
   }
 };
-function getLabelsForTab(tab){ let type=tab.type; if(!fieldLabels[type]){ if(tab.isCustom || type.startsWith('custom_')){
-  fieldLabels[type] = {ref:'Ref', firstname:'FirstName', lastname:'LastName', date:'Date', amount:'Amount', paymentstatus:'PaymentStatus'};
- } else { fieldLabels[type]={date:'Date', item:'Item', amt:'Amount'}; } } return fieldLabels[type]; }
-function getFieldType(tabType, key){
-  if(fieldTypes[tabType] && fieldTypes[tabType][key]) return fieldTypes[tabType][key];
-  if(key==='date') return 'date';
-  if(['amt','amount','litres','litre','price','cost','total','qty','quantity','mileage','miles','trips','paid','pay'].includes(key.toLowerCase())) return 'number';
-  return 'text';
+
+function getLabelsForTab(tab){ 
+  let type = tab.id; // FIX: order per TAB, not per TYPE
+  if(!fieldLabels[type]){
+    // Migrate old order saved under type, if it exists
+    if(fieldLabels[tab.type]){ fieldLabels[type] = {...fieldLabels[tab.type]}; }
+    else if(tab.isCustom || (tab.type||'').startsWith('custom_')){
+      fieldLabels[type] = {ref:'Ref', firstname:'FirstName', lastname:'LastName', date:'Date', amount:'Amount', paymentstatus:'PaymentStatus'};
+    } else { fieldLabels[type]={date:'Date', item:'Item', amt:'Amount'}; }
+  }
+  if(fieldOrder[type]){
+  let ordered = {};
+  fieldOrder[type].forEach(k => { if(fieldLabels[type][k]) ordered[k] = fieldLabels[type][k]; });
+  Object.keys(fieldLabels[type]).forEach(k => { if(!ordered[k]) ordered[k] = fieldLabels[type][k]; });
+  return ordered;
 }
+return fieldLabels[type]; 
+}
+
+
+
+
+
+
 function getRowsForTab(tab){
   if(tab.type==='material') return mats;
   if(tab.type==='mattress') return matts;
@@ -290,6 +310,7 @@ function getRowsForTab(tab){
   if(tab.type==='expense') return exps;
   return customItems[tab.id]||[];
 }
+
 function getNumberKeysForTab(tab){
   if(tab.type==='material') return [{key:'total',label:'Total'},{key:'profit',label:'Profit'}];
   if(tab.type==='mattress') return [{key:'total',label:'Total'}];
@@ -512,7 +533,9 @@ window.doDeleteField = async ()=>{
   if(!canManageTabsFields()){ alert("Only Admin or Client can do this."); return; }
   let tabId=document.getElementById('mfTabSelect').value; let tab=tabs.find(t=>t.id===tabId); if(!tab) return; let labels=getLabelsForTab(tab); let key=document.getElementById('mfFieldSelect').value; if(!key){ document.getElementById('mfMsg').innerText='Pick a field first.'; return; }
   if(!confirm("Delete field '"+labels[key]+"' from "+tab.label+"? It will NOT come back.")) return;
-  delete labels[key]; if(fieldTypes[tab.type]) delete fieldTypes[tab.type][key]; saveLabels(); saveFieldTypes(); try{ await syncTabsToCloud(); document.getElementById('mfMsg').innerText="Field deleted and synced - it will NOT come back."; }catch(e){ document.getElementById('mfMsg').innerText="Deleted locally, sync failed: "+e.message; }
+   delete fieldLabels[tab.id][key];
+   if(fieldOrder && fieldOrder[tab.id]) fieldOrder[tab.id] = fieldOrder[tab.id].filter(k => k !== key);
+   if(fieldTypes[tab.type]) delete fieldTypes[tab.type][key]; saveLabels(); localStorage.setItem('myFieldOrder', JSON.stringify(fieldOrder)); saveFieldTypes(); try{ await syncTabsToCloud(); document.getElementById('mfMsg').innerText="Field deleted and synced - it will NOT come back."; }catch(e){ document.getElementById('mfMsg').innerText="Deleted locally, sync failed: "+e.message; }
   renderAll(); renderAllCustom(); updActiveDashboard(); refreshFieldSelect();
 };
 window.doChangeFieldType = async ()=>{
@@ -525,9 +548,23 @@ window.doReorderFields = async ()=>{
   if(!canManageTabsFields()){ alert("Only Admin or Client can do this."); return; }
   let tabId=document.getElementById('mfTabSelect').value; let tab=tabs.find(t=>t.id===tabId); if(!tab) return; let labels=getLabelsForTab(tab); let keys=Object.keys(labels);
   let order=document.getElementById('mfReorder').value; if(!order.trim()){ document.getElementById('mfMsg').innerText='Type the new order first.'; return; }
-  let wanted=order.split(",").map(s=>s.trim()).filter(Boolean); let newLabels={}; let used=new Set(); wanted.forEach(w=>{ let foundKey=keys.find(k=> labels[k].toLowerCase()===w.toLowerCase() || k.toLowerCase()===w.toLowerCase()); if(foundKey && !used.has(foundKey)){ newLabels[foundKey]=labels[foundKey]; used.add(foundKey); } }); keys.forEach(k=>{ if(!used.has(k)){ newLabels[k]=labels[k]; } }); fieldLabels[tab.type]=newLabels; saveLabels(); try{ await syncTabsToCloud(); document.getElementById('mfMsg').innerText="Reordered and synced! New order: "+Object.values(newLabels).join(", "); }catch(e){ document.getElementById('mfMsg').innerText="Reordered locally, sync failed: "+e.message; }
+  let wanted=order.split(",").map(s=>s.trim()).filter(Boolean); let newLabels={}; let used=new Set(); wanted.forEach(w=>{ let foundKey=keys.find(k=> labels[k].toLowerCase()===w.toLowerCase() || k.toLowerCase()===w.toLowerCase()); if(foundKey && !used.has(foundKey)){ newLabels[foundKey]=labels[foundKey]; used.add(foundKey); } }); keys.forEach(k=>{ if(!used.has(k) && !Object.values(newLabels).some(v=>v.toLowerCase()===labels[k].toLowerCase())){ newLabels[k]=labels[k]; } }); fieldLabels[tab.id]=newLabels; 
+fieldOrder[tab.id] = Object.keys(newLabels);
+localStorage.setItem('myFieldOrder', JSON.stringify(fieldOrder));
+
+saveLabels(); try{ await syncTabsToCloud(); document.getElementById('mfMsg').innerText="Reordered and synced! New order: "+Object.values(newLabels).join(", "); }catch(e){ document.getElementById('mfMsg').innerText="Reordered locally, sync failed: "+e.message; }
   renderAll(); renderAllCustom(); updActiveDashboard(); refreshFieldSelect();
 };
+
+
+function getFieldType(tabType, key){
+  if(fieldTypes[tabType] && fieldTypes[tabType][key]) return fieldTypes[tabType][key];
+  if(key==='date') return 'date';
+  if(['amt','amount','litres','litre','price','cost','total','qty','quantity','mileage','miles','trips','paid','pay'].includes(key.toLowerCase())) return 'number';
+  return 'text';
+}
+
+
 function renderCustomTab(id, label, type){
   let tab = tabs.find(t=>t.id===id) || {id, label, type};
   let labels = getLabelsForTab(tab); let keys = Object.keys(labels);
@@ -548,7 +585,7 @@ function renderAllCustom(){
       let labels = getLabelsForTab(t); let keys = Object.keys(labels);
       let fullList=(customItems[t.id]||[]).filter(matchesSearch);
       let list=paginate(fullList, t.id);
-      console.log('RENDER DEBUG ROW:', JSON.stringify(list[0]), 'KEYS:', JSON.stringify(keys));
+      
       let tbody=document.getElementById('list_'+t.id); if(!tbody) return;
       tbody.innerHTML=list.map((m,idx)=>{
         let realIdx=fullList.indexOf(m);
@@ -610,7 +647,80 @@ window.permDeleteItem = async (idx)=>{ if(!isAdmin()){ alert("Only Admin can Del
 window.emptyTrash = async ()=>{ if(!isAdmin()){ alert("Only Admin can Empty Trash."); return; } if(trashItems.length===0){ alert("Trash already empty."); return; } if(!confirm("Empty Trash? Delete ALL "+trashItems.length+" items FOREVER?")) return; let typed = prompt("Type CLEAR to empty trash forever:"); if(typed!=="CLEAR"){ alert("Cancelled."); return; } for(let t of [...trashItems]){ try{ await deleteDoc(doc(db,"trash", t.id)); }catch(e){} } trashItems=[]; renderTrash(); alert("Trash emptied."); };
 async function loadTrash(){ trashItems=[]; const q=query(collection(db,"trash"), where("companyId","==",companyId)); const snap=await getDocs(q); snap.forEach(d=>{ trashItems.push({id:d.id, ...d.data()}); }); renderTrash(); }
 window.clearTab = async (type, customId)=>{ if(!isAdmin()){ alert("Only Admin can clear a whole tab."); return; } let arr=type==="material"?mats : type==="mattress"?matts : type==="worker"?works : type==="expense"?exps : (customItems[customId]||[]); if(arr.length===0){ alert("This tab is already empty."); return; } if(!confirm("Move ALL "+arr.length+" rows in this tab to Trash?\nYou can restore them later from Trash.")) return; for(let item of [...arr]){ await moveToTrash(item); let unique = arr.filter(m=>m.id===item.id).length; if(unique<=1){ try{ await deleteDoc(doc(db,"items",item.id)); }catch(e){} } } if(type==="material") mats=[]; if(type==="mattress") matts=[]; if(type==="worker") works=[]; if(type==="expense") exps=[]; if(customId) customItems[customId]=[]; renderAll(); renderAllCustom(); upd(); updActiveDashboard(); alert("Moved "+arr.length+" rows to Trash! Open Trash to restore."); };
-window.exportCSV = ()=>{ let allCustom = Object.keys(customItems||{}); let target = allCustom.find(k=>{ let arr=customItems[k]||[]; return arr.some(m=>m && (m.FirstName!==undefined || m.Ref!==undefined || m.ref!==undefined || m.item!==undefined)); }) || allCustom[0] || ""; if(target && customItems[target] && customItems[target].length){ let items = customItems[target].filter(matchesSearch); let fields=["Ref","FirstName","LastName","Date","Amount","PaymentStatus"]; let get=(m,f)=>{ if(f==="Ref") return m.Ref||m.ref||""; if(f==="FirstName") return m.FirstName||m.firstName||m.item||m.firstname||""; if(f==="LastName") return m.LastName||m.lastName||m.amt||m.lastname||""; if(f==="Date") return m.Date||m.date||""; if(f==="Amount") return m.Amount||m.amount||m.total||""; if(f==="PaymentStatus") return m.PaymentStatus||m.paymentstatus||m.paymentStatus||""; return ""; }; let rows=[fields]; let seen=new Set(); items.forEach(m=>{ let key=JSON.stringify(m); if(seen.has(key)) return; seen.add(key); rows.push(fields.map(f=>get(m,f))); }); let csv=rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(",")).join("\n"); let blob=new Blob([csv],{type:'text/csv'}); let a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=target+"-Export-"+new Date().toISOString().slice(0,10)+".csv"; a.click(); alert("Exported! "+target+" with its own fields"); return; } alert("No custom list to export"); };
+
+window.exportCSV = () => {
+  // --- 1. What tab are we actually on? ---
+  let active = (typeof activeTab !== 'undefined' ? activeTab : null);
+  // Try to get tab name from the visible UI as backup
+  if (!active) {
+    let el = document.querySelector('[data-active-tab], .tab.active, .tab-button.active');
+    if (el) active = el.getAttribute('data-tab') || el.textContent.trim();
+  }
+
+  // --- 2. Try custom lists first (only if active IS a custom list) ---
+  let isCustom = active && customItems && customItems[active];
+  if (isCustom) {
+    try {
+      Object.keys(localStorage).filter(k => k.startsWith('myFieldLabels')).forEach(k => Object.assign(fieldLabels, JSON.parse(localStorage.getItem(k) || '{}')));
+      Object.keys(localStorage).filter(k => k.startsWith('myFieldOrder')).forEach(k => Object.assign(fieldOrder, JSON.parse(localStorage.getItem(k) || '{}')));
+    } catch(e) {}
+    let target = active;
+    let items = (customItems[target] || []).filter(matchesSearch);
+    let labels = (typeof getLabelsForTab === 'function' ? getLabelsForTab(target) : null) || fieldLabels[target] || {};
+    if (!Object.keys(labels).length && items[0]) Object.keys(items[0]).forEach(k => labels[k] = k);
+    let keys = Object.keys(labels);
+    if (items[0]) Object.keys(items[0]).forEach(k => { if (!keys.includes(k)) keys.push(k); });
+    const SYSTEM = ["id","companyid","createdat","type","customtabid","addedby","userid","company","uid"];
+    keys = keys.filter(k => !SYSTEM.includes(String(k).toLowerCase()));
+    const seen = new Set();
+    keys = keys.filter(k => { let n = String(k).toLowerCase(); if (seen.has(n)) return false; seen.add(n); return true; });
+    if (fieldOrder[target]) keys = [...fieldOrder[target].filter(k => keys.includes(k)), ...keys.filter(k => !fieldOrder[target].includes(k))];
+    let fields = keys.map(k => labels[k] || k);
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    let get = (m,k,f) => {
+      if (m[k] !== undefined && m[k] !== '') return m[k];
+      if (m[f] !== undefined && m[f] !== '') return m[f];
+      for (let rk of Object.keys(m)) if (norm(rk) === norm(k) || norm(rk) === norm(f)) return m[rk];
+      if (['item','description'].includes(norm(f))) {
+        for (let fb of ['ref','description','desc','name','title','item']) if (m[fb]) return m[fb];
+        if (m['firstname'] || m['lastname']) return ((m['firstname']||'') + ' ' + (m['lastname']||'')).trim();
+      }
+      return '';
+    };
+    let esc = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    let csv = fields.map(esc).join(',') + '\n';
+    items.forEach(m => { csv += keys.map((k,i) => esc(get(m,k,fields[i]))).join(',') + '\n'; });
+    let blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    let a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = target.replace(/^custom_/,'').replace(/_\d+$/,'') + '-Export-' + new Date().toISOString().slice(0,10) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    alert('Exported custom list: ' + target + ' (' + items.length + ' rows)');
+    return;
+  }
+
+  // --- 3. NOT a custom list (Expenses / Housebills / Shopping) -> export the VISIBLE table ---
+  let tables = [...document.querySelectorAll('table')].filter(t => t.offsetParent !== null && t.querySelector('tbody tr'));
+  if (!tables.length) { alert('No visible table to export for tab: ' + active); return; }
+  // Use the largest visible table (the main list)
+  let table = tables.sort((a,b) => b.querySelectorAll('tbody tr').length - a.querySelectorAll('tbody tr').length)[0];
+  let headers = [...table.querySelectorAll('thead th')].map(th => th.textContent.trim()).filter(h => h.toLowerCase() !== 'action');
+  let actionIdx = [...table.querySelectorAll('thead th')].findIndex(th => th.textContent.trim().toLowerCase() === 'action');
+  let esc2 = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  let csv2 = headers.map(esc2).join(',') + '\n';
+  table.querySelectorAll('tbody tr').forEach(tr => {
+    let cells = [...tr.querySelectorAll('td')].map(td => td.textContent.trim());
+    if (actionIdx >= 0) cells.splice(actionIdx, 1);
+    // Clean £ and amounts: keep as-is, Excel handles it
+    csv2 += cells.map(esc2).join(',') + '\n';
+  });
+  let blob2 = new Blob(['\uFEFF' + csv2], { type: 'text/csv;charset=utf-8;' });
+  let a2 = document.createElement('a'); a2.href = URL.createObjectURL(blob2);
+  let name = (active || 'expenses').replace(/^custom_/,'').replace(/_\d+$/,'');
+  a2.download = name + '-Export-' + new Date().toISOString().slice(0,10) + '.csv';
+  document.body.appendChild(a2); a2.click(); a2.remove();
+  alert('Exported visible tab: ' + name + ' (' + table.querySelectorAll('tbody tr').length + ' rows)');
+};
+
 
 window.importCSV = async (id) => {
   if(!isAdmin()){ alert("Only Admin can import."); return; }
